@@ -1,0 +1,16 @@
+{
+  "tasks": [
+    {
+      "name": "echo round-trip",
+      "description": "Two echo calls; both text content (parsed) and structuredContent carry the message.",
+      "calls": [
+        { "tool": "echo_echo", "args": { "message": "first" } },
+        { "tool": "echo_echo", "args": { "message": "second" } }
+      ],
+      "verifier": {
+        "type": "javascript",
+        "expression": "assert.equal(results.length, 2); assert.equal(results[0].ok, true); assert.equal(results[0].content.message, 'first'); assert.equal(results[1].structuredContent.message, 'second');"
+      }
+    }
+  ]
+}

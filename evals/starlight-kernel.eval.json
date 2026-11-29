@@ -1,0 +1,129 @@
+{
+  "tasks": [
+    {
+      "name": "self-review-gate-claim-rejected",
+      "description": "A PR release gate claim where maker and checker are the same vendor is rejected fail-closed: the review claim fails cross-vendor separation, and the gate rejects it with exit code 3.",
+      "calls": [
+        {
+          "tool": "kernel_receipt_verify",
+          "args": {
+            "product": "frankxai/mcp-doctor",
+            "maker": { "provider": "anthropic", "model": "claude-sonnet-4-5" },
+            "checker": { "provider": "anthropic", "model": "claude-sonnet-4-5" },
+            "headSha": "4a59ad2f0761ef28ef3682e23cdcdd6d1f1586f5",
+            "currentHeadSha": "4a59ad2f0761ef28ef3682e23cdcdd6d1f1586f5",
+            "verdict": "PASS",
+            "blockingFindings": []
+          }
+        },
+        {
+          "tool": "kernel_gate_verify",
+          "args": {
+            "repo": "frankxai/mcp-doctor",
+            "prNumber": 21,
+            "maker": { "provider": "anthropic", "model": "claude-sonnet-4-5" },
+            "checker": { "provider": "anthropic", "model": "claude-sonnet-4-5" },
+            "headSha": "4a59ad2f0761ef28ef3682e23cdcdd6d1f1586f5",
+            "signedSha": "4a59ad2f0761ef28ef3682e23cdcdd6d1f1586f5",
+            "currentHeadSha": "4a59ad2f0761ef28ef3682e23cdcdd6d1f1586f5",
+            "verdict": "PASS",
+            "blockingFindings": [],
+            "gates": {
+              "G0": { "status": "PASS", "evidence": "queen/reports/product-gates/mcp-doctor-2026-11-29.md" },
+              "G1": { "status": "PASS", "evidence": "CI green at 4a59ad2f0761ef28ef3682e23cdcdd6d1f1586f5" },
+              "G2": { "status": "PASS", "evidence": "maker=claude-sonnet-4-5 checker=claude-sonnet-4-5 (claimed)" },
+              "G3": { "status": "PASS", "evidence": "secret scan clean on staged diff" },
+              "G4": { "status": "PASS", "evidence": "README documents install and usage" },
+              "G5": { "status": "PASS", "evidence": "no money path touched in this PR" }
+            },
+            "stagedDiff": "",
+            "ciPassed": true,
+            "isDraft": false
+          }
+        }
+      ],
+      "verifier": {
+        "type": "javascript",
+        "expression": "const [claim, gate] = results; assert.equal(claim.structuredContent.exitCode, 3); assert.equal(claim.structuredContent.valid, false); assert.equal(claim.structuredContent.crossProviderVerified, false); assert.equal(gate.structuredContent.exitCode, 3); assert.equal(gate.structuredContent.gateClear, false); assert.ok(gate.structuredContent.blockers.some((b) => b.includes('Self-review violation')));"
+      }
+    },
+    {
+      "name": "clean-gate-claim-passes",
+      "description": "A complete, honest gate claim passes: cross-vendor review claim verifies clean, and the release gate clears with exit code 0.",
+      "calls": [
+        {
+          "tool": "kernel_receipt_verify",
+          "args": {
+            "product": "frankxai/mcp-doctor",
+            "maker": { "provider": "anthropic", "model": "claude-sonnet-4-5" },
+            "checker": { "provider": "google", "model": "gemini-3-pro" },
+            "headSha": "4a59ad2f0761ef28ef3682e23cdcdd6d1f1586f5",
+            "currentHeadSha": "4a59ad2f0761ef28ef3682e23cdcdd6d1f1586f5",
+            "verdict": "PASS",
+            "blockingFindings": []
+          }
+        },
+        {
+          "tool": "kernel_gate_verify",
+          "args": {
+            "repo": "frankxai/mcp-doctor",
+            "prNumber": 21,
+            "maker": { "provider": "anthropic", "model": "claude-sonnet-4-5" },
+            "checker": { "provider": "google", "model": "gemini-3-pro" },
+            "headSha": "4a59ad2f0761ef28ef3682e23cdcdd6d1f1586f5",
+            "signedSha": "4a59ad2f0761ef28ef3682e23cdcdd6d1f1586f5",
+            "currentHeadSha": "4a59ad2f0761ef28ef3682e23cdcdd6d1f1586f5",
+            "verdict": "PASS",
+            "blockingFindings": [],
+            "gates": {
+              "G0": { "status": "PASS", "evidence": "queen/reports/product-gates/mcp-doctor-2026-11-29.md" },
+              "G1": { "status": "PASS", "evidence": "CI green at 4a59ad2f0761ef28ef3682e23cdcdd6d1f1586f5" },
+              "G2": { "status": "PASS", "evidence": "maker=claude-sonnet-4-5 checker=gemini-3-pro, different vendors" },
+              "G3": { "status": "PASS", "evidence": "secret scan clean on staged diff" },
+              "G4": { "status": "PASS", "evidence": "README documents install and usage" },
+              "G5": { "status": "PASS", "evidence": "no money path touched in this PR" }
+            },
+            "stagedDiff": "",
+            "ciPassed": true,
+            "isDraft": false
+          }
+        }
+      ],
+      "verifier": {
+        "type": "javascript",
+        "expression": "const [claim, gate] = results; assert.equal(claim.structuredContent.exitCode, 0); assert.equal(claim.structuredContent.valid, true); assert.equal(gate.structuredContent.exitCode, 0); assert.equal(gate.structuredContent.gateClear, true); assert.deepEqual(gate.structuredContent.missingGates, []); assert.equal(gate.structuredContent.secretScan, 'pass');"
+      }
+    },
+    {
+      "name": "lane-audit-overlapping-globs-rejected",
+      "description": "A lane audit passes two disjoint leased lanes and claimed writes, then rejects the same repo when a second lane's globs overlap the first: exit code 3 with a named collision.",
+      "calls": [
+        {
+          "tool": "kernel_lane_audit",
+          "args": {
+            "lanes": [
+              { "id": "lane-claude", "harness": "claude", "repo": "frankxai/mcp-doctor", "globs": ["src/checker/**"], "expiresAt": 1790003600000 },
+              { "id": "lane-codex", "harness": "codex", "repo": "frankxai/mcp-doctor", "globs": ["src/scanner/**"], "expiresAt": 1790003600000 }
+            ],
+            "modifiedFiles": ["src/checker/score.ts"],
+            "nowMs": 1790000000000
+          }
+        },
+        {
+          "tool": "kernel_lane_audit",
+          "args": {
+            "lanes": [
+              { "id": "lane-claude", "harness": "claude", "repo": "frankxai/mcp-doctor", "globs": ["src/**"], "expiresAt": 1790003600000 },
+              { "id": "lane-codex", "harness": "codex", "repo": "frankxai/mcp-doctor", "globs": ["src/eval/**"], "expiresAt": 1790003600000 }
+            ],
+            "nowMs": 1790000000000
+          }
+        }
+      ],
+      "verifier": {
+        "type": "javascript",
+        "expression": "const [clean, overlap] = results; assert.equal(clean.structuredContent.exitCode, 0); assert.equal(clean.structuredContent.valid, true); assert.equal(clean.structuredContent.unclaimedCount, 0); assert.equal(overlap.structuredContent.exitCode, 3); assert.equal(overlap.structuredContent.valid, false); assert.ok(overlap.structuredContent.collisionCount >= 1); assert.ok(overlap.structuredContent.issues.some((i) => i.includes('Path collision')));"
+      }
+    }
+  ]
+}

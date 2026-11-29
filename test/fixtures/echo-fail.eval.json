@@ -1,0 +1,15 @@
+{
+  "tasks": [
+    {
+      "name": "echo mismatch",
+      "description": "A verifier that expects the wrong message must fail the task and the run.",
+      "calls": [
+        { "tool": "echo_echo", "args": { "message": "actual" } }
+      ],
+      "verifier": {
+        "type": "javascript",
+        "expression": "assert.equal(results[0].structuredContent.message, 'expected');"
+      }
+    }
+  ]
+}

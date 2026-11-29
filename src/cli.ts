@@ -25,6 +25,7 @@ import {
 import { startMcpServer } from "./mcp-server.js";
 import { checkServer, inspectServer } from "./checker/check-server.js";
 import { scoreTools } from "./checker/score.js";
+import { loadEvalFile, runEval } from "./eval/run-eval.js";
 import { detectInstalledAgents, scanAllAgents } from "./scanner/multi-agent-reader.js";
 
 const HELP = `
@@ -43,6 +44,8 @@ const HELP = `
     score -- <cmd>     Grade a server's tool surface against best-in-class practice
     score --json --min 70 -- <cmd>  JSON report; exit 1 below the minimum percent
     score --prefix sis -- <cmd>     Grade names against a brand prefix other than the server name
+    eval --file F -- <cmd>  Run an eval file's multi-call tasks against a stdio server
+    eval --json --file F -- <cmd>  JSON report; exit 0 only when every task passes
     help               Show this help message
 
   Examples:
@@ -51,6 +54,7 @@ const HELP = `
     npx @frankxai/mcp-doctor recommend ai-architect
     npx @frankxai/mcp-doctor agents
     npx @frankxai/mcp-doctor check --json -- node dist/server.js
+    npx @frankxai/mcp-doctor eval --file evals/my-server.eval.json -- node dist/server.js
 
   MCP Server Mode:
     claude mcp add mcp-doctor -- npx -y @frankxai/mcp-doctor serve
@@ -278,6 +282,52 @@ async function runCheck(args: string[]): Promise<number> {
   return report.ok ? 0 : 1;
 }
 
+async function runEvalCommand(args: string[]): Promise<number> {
+  const split = args.indexOf("--");
+  const target = split === -1 ? [] : args.slice(split + 1);
+  const flags = split === -1 ? args : args.slice(0, split);
+  const fileIndex = flags.indexOf("--file");
+  const file = fileIndex !== -1 ? flags[fileIndex + 1] : undefined;
+  if (!file || target.length === 0) {
+    console.error("  Usage: mcp-doctor eval [--json] --file <eval.json> -- <command> [args...]");
+    return 1;
+  }
+  let evalFile;
+  try {
+    evalFile = await loadEvalFile(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      console.error(`  Eval file not found: ${file}`);
+      return 2;
+    }
+    console.error(`  Malformed eval file ${file}: ${error instanceof Error ? error.message : String(error)}`);
+    return 3;
+  }
+  let report;
+  try {
+    report = await runEval(target[0], target.slice(1), evalFile);
+  } catch (error) {
+    if (flags.includes("--json")) console.log(JSON.stringify({ file, tasks: [], pass: 0, fail: 0, error: error instanceof Error ? error.message : String(error) }));
+    else console.error(`  Could not run the eval: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
+  const pass = report.tasks.filter((task) => task.pass).length;
+  const fail = report.tasks.length - pass;
+  if (flags.includes("--json")) {
+    console.log(JSON.stringify({ file, tasks: report.tasks, pass, fail }, null, 2));
+  } else {
+    const label = report.server ? `${report.server.name}@${report.server.version}` : target.join(" ");
+    console.log(`  EVAL ${file} — ${label}\n`);
+    for (const task of report.tasks) {
+      const mark = task.pass ? "\x1b[32m✔\x1b[0m" : "\x1b[31m✘\x1b[0m";
+      console.log(`  ${mark} ${task.name} — ${task.calls} call(s)`);
+      if (task.error) console.log(`       ${task.error}`);
+    }
+    console.log(`\n  ${report.tasks.length} task(s), ${pass} pass, ${fail} fail`);
+  }
+  return fail === 0 ? 0 : 1;
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const command = args[0];
@@ -297,6 +347,9 @@ async function main() {
       return;
     case "check":
       process.exitCode = await runCheck(args.slice(1));
+      return;
+    case "eval":
+      process.exitCode = await runEvalCommand(args.slice(1));
       return;
     case "serve":
       startMcpServer();

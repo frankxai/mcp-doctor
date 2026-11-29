@@ -77,6 +77,41 @@ npx @frankxai/mcp-doctor score --prefix sis -- node dist/server.js      # brand 
 
 A server with no tools scores 0. Error quality, response size, auth and evals can't be seen from `tools/list`, so they are printed as a manual checklist. For reference, `@modelcontextprotocol/server-filesystem` scores 57%, and `mcp-doctor serve` scores 100%.
 
+### Run an eval (multi-call tasks with verifiers)
+
+`check` asks "does it work?", `score` asks "will an agent pick and use it well?". `eval` asks "does it actually do the job?" — the line of the manual checklist a server can never pass by schema alone. An eval file names realistic multi-call tasks; each task's calls run in order through `tools/call` against one spawned server, then a fail-closed verifier asserts on the results.
+
+```bash
+npx @frankxai/mcp-doctor eval --file evals/my-server.eval.json -- node dist/server.js
+npx @frankxai/mcp-doctor eval --json --file evals/my-server.eval.json -- node dist/server.js   # CI gate
+```
+
+Eval file format:
+
+```json
+{
+  "tasks": [
+    {
+      "name": "task name",
+      "description": "what a real caller is trying to do",
+      "calls": [{ "tool": "my_tool", "args": { "..." : "..." } }],
+      "verifier": {
+        "type": "javascript",
+        "expression": "assert.equal(results[0].structuredContent.ok, true);"
+      }
+    }
+  ]
+}
+```
+
+The verifier expression is evaluated with `new Function('results', 'assert', expression)`:
+
+- `results` — one entry per call: `{ tool, ok, content, structuredContent }`. `ok` is false for `isError` results; `content` is the text block parsed as JSON when possible; `structuredContent` is the server's structured output.
+- `assert` — `node:assert/strict`.
+- Fail-closed: an expression that throws fails the task. Exit 0 only when every task passes. No eval file exits 2; a malformed eval file exits 3.
+
+A worked example ships in the repo: [`evals/starlight-kernel.eval.json`](evals/starlight-kernel.eval.json) runs three realistic flows (a self-review gate claim rejected, a clean cross-vendor claim passing, a lane audit with overlapping globs rejected) against the starlight-kernel stdio server, two `tools/call` per task, each verified on `structuredContent`.
+
 ### As an MCP Server (Universal Agent Access)
 
 mcp-doctor runs as an MCP server so an agent can diagnose its own MCP setup.

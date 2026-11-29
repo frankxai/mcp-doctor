@@ -9,6 +9,7 @@ First release since 0.4.1. Unpublished 0.5.0 development spanned the `check` and
 - `check` command: spawn any stdio MCP server, list its tools, and lint them against the agent-native contract — connect, name, duplicate, description and schema rules, with `--json` and exit 1 on any issue. Works in CI on servers you are building, no config file needed. ([#3](https://github.com/frankxai/mcp-doctor/pull/3))
 - `score` command: grade a server's tool surface on seven criteria drawn from the MCP spec, Anthropic's "Writing effective tools for agents", and leading public servers — annotations, titles, service prefix, descriptions, bounded inputs, `outputSchema`, paging. `--min` turns it into a CI gate, `--prefix` for brands that differ from the server name, `--json` for structured output. ([#5](https://github.com/frankxai/mcp-doctor/pull/5))
 - `agent-os` preset pack. (fe3da85)
+- `eval` command: run an eval file of realistic multi-call tasks against a spawned stdio server, each task checked by a fail-closed JavaScript verifier over the parsed call results (`content` + `structuredContent`) with `node:assert/strict`. `--json` for a machine-readable report; exit 0 only when every task passes, exit 2 for a missing eval file, exit 3 for a malformed one. Ships `evals/starlight-kernel.eval.json` as a worked example against the starlight-kernel judging tools. ([#21](https://github.com/frankxai/mcp-doctor/pull/21))
 
 ### Changed
 
