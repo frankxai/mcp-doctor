@@ -47,8 +47,8 @@ export function validateProof(proof, bytes, expected) {
   for (const entry of REQUIRED) assert.ok(proof.entries.includes(entry), "Missing required package entry");
   return { name: PACKAGE, version: expected.version, head: expected.sha, integrity: proof.integrity, sha256: proof.sha256 };
 }
-function tar(args) {
-  const result = spawnSync("tar", args, { encoding: "utf8", shell: false, timeout: 10000, maxBuffer: 2 * 1024 * 1024 });
+function tar(args, cwd) {
+  const result = spawnSync("tar", args, { encoding: "utf8", shell: false, timeout: 10000, maxBuffer: 2 * 1024 * 1024, cwd });
   assert.equal(result.error, undefined, "Archive inspection failed");
   assert.equal(result.status, 0, "Archive inspection failed");
   return result.stdout.trim().split(/\r?\n/);
@@ -60,13 +60,14 @@ export function verifyArchive(directory, expected) {
   assert.equal(candidates[0], proof.tarball);
   const archive = path.resolve(directory, candidates[0]);
   const summary = validateProof(proof, plainFile(archive), expected);
-  const actualEntries = tar(["-tzf", archive]).map((name) => {
+  // cwd-relative -f paths: GNU tar parses drive-letter absolute paths (C:/...) as a remote host.
+  const actualEntries = tar(["-tzf", candidates[0]], directory).map((name) => {
     assert.ok(name.startsWith("package/"), "Unexpected tar root");
     return name.slice(8);
   });
   assert.deepEqual(actualEntries.slice().sort(), proof.entries.slice().sort(), "Recorded entries differ from actual archive");
-  assert.ok(tar(["-tvzf", archive]).every((line) => line.startsWith("-")), "Archive may contain links or non-files");
-  const manifest = JSON.parse(tar(["-xOzf", archive, "package/package.json"]).join("\n"));
+  assert.ok(tar(["-tvzf", candidates[0]], directory).every((line) => line.startsWith("-")), "Archive may contain links or non-files");
+  const manifest = JSON.parse(tar(["-xOzf", candidates[0], "package/package.json"], directory).join("\n"));
   validateRequest({ ref: "refs/heads/main", sha: expected.sha, expectedSha: expected.sha, version: expected.version }, manifest);
   return { ...summary, archive };
 }
