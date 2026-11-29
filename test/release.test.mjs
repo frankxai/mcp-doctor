@@ -47,7 +47,8 @@ function archiveFixture(version = "0.5.0") {
   mkdirSync(path.join(directory, "package", "dist"), { recursive: true });
   for (const name of members) writeFileSync(path.join(directory, "package", name), name === "package.json" ? JSON.stringify({ ...manifest, version }) : "controlled fixture");
   const filename = path.join(directory, proof.tarball);
-  const packed = spawnSync("tar", ["-czf", filename, "-C", directory, ...members.map((name) => "package/" + name)], { encoding: "utf8", shell: false, timeout: 10000 });
+  // Run tar with a cwd-relative -f path: GNU tar parses drive-letter absolute paths (C:/...) as a remote host.
+  const packed = spawnSync("tar", ["-czf", proof.tarball, "-C", directory, ...members.map((name) => "package/" + name)], { encoding: "utf8", shell: false, timeout: 10000, cwd: directory });
   assert.equal(packed.error, undefined);
   assert.equal(packed.status, 0, packed.stderr);
   const bytes = readFileSync(filename);

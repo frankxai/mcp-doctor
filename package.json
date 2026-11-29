@@ -39,6 +39,7 @@
     "dist/",
     "presets/",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "devDependencies": {
