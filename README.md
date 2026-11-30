@@ -63,6 +63,8 @@ On Windows, spawn `node <script>` directly rather than `npx <pkg>`, because `npx
 npx @frankxai/mcp-doctor score -- node dist/server.js
 npx @frankxai/mcp-doctor score --json --min 80 -- node dist/server.js   # CI gate: exit 1 below 80%
 npx @frankxai/mcp-doctor score --prefix sis -- node dist/server.js      # brand prefix differs from server name
+npx @frankxai/mcp-doctor score --url https://example.com/mcp            # remote Streamable HTTP, plus 2026-07-28 readiness
+npx @frankxai/mcp-doctor score --json --url https://example.com/mcp     # both scores in one machine-readable report
 ```
 
 | Criterion | Full marks when |
@@ -76,6 +78,18 @@ npx @frankxai/mcp-doctor score --prefix sis -- node dist/server.js      # brand 
 | Paging | list and search tools take a limit with a maximum, or a cursor |
 
 A server with no tools scores 0. Error quality, response size, auth and evals can't be seen from `tools/list`, so they are printed as a manual checklist. For reference, `@modelcontextprotocol/server-filesystem` scores 57%, and `mcp-doctor serve` scores 100%.
+
+`--url` scores a remote Streamable HTTP server and adds a separate **2026-07-28 readiness** section, worth 10 points (2 each). It runs a 2025-11-25 initialize handshake, then probes the revision's new contract:
+
+| Readiness criterion | 2 points when |
+|---|---|
+| `server/discover` | answered with `supportedVersions` (a `protocolVersions` result scores 0 and names the field) |
+| `resultType` | initialize, `tools/list` and `server/discover` all return `resultType: "complete"` |
+| CacheableResult | `tools/list` carries `ttlMs` and a `cacheScope` of `public` or `private` |
+| Mcp-Method headers | a mismatched `Mcp-Method` gets HTTP 400 with JSON-RPC `-32020`, while a matching one is served |
+| `_meta` versioning | an unknown per-request `io.modelcontextprotocol/protocolVersion` gets `-32022` with `data.requested` and `data.supported` |
+
+The schema score and readiness score are reported side by side, in text and in `--json`. A remote server that does not answer `initialize` within 10 seconds, or answers 5xx, scores 0/10 with the error instead of hanging.
 
 ### Run an eval (multi-call tasks with verifiers)
 

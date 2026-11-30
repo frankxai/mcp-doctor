@@ -25,6 +25,7 @@ import {
 import { startMcpServer } from "./mcp-server.js";
 import { checkServer, inspectServer } from "./checker/check-server.js";
 import { scoreTools } from "./checker/score.js";
+import { scoreRemote } from "./checker/score-remote.js";
 import { loadEvalFile, runEval } from "./eval/run-eval.js";
 import { detectInstalledAgents, scanAllAgents } from "./scanner/multi-agent-reader.js";
 
@@ -44,6 +45,8 @@ const HELP = `
     score -- <cmd>     Grade a server's tool surface against best-in-class practice
     score --json --min 70 -- <cmd>  JSON report; exit 1 below the minimum percent
     score --prefix sis -- <cmd>     Grade names against a brand prefix other than the server name
+    score --url <https://.../mcp>   Score a remote Streamable HTTP server, incl. 2026-07-28 readiness
+    score --json --url <url>        JSON report with schema score and 2026-07-28 readiness (X/10)
     eval --file F -- <cmd>  Run an eval file's multi-call tasks against a stdio server
     eval --json --file F -- <cmd>  JSON report; exit 0 only when every task passes
     help               Show this help message
@@ -219,6 +222,16 @@ function runAgents() {
   console.log("");
 }
 
+function printReadiness(readiness: { points: number; max: number; criteria: { points: number; label: string; detail: string }[]; error?: string }): void {
+  console.log(`\n  2026-07-28 readiness: ${readiness.points}/${readiness.max}`);
+  if (readiness.error) console.log(`       \x1b[31m${readiness.error}\x1b[0m`);
+  for (const item of readiness.criteria) {
+    const mark = item.points === 2 ? "\x1b[32m●●\x1b[0m" : "\x1b[31m○○\x1b[0m";
+    console.log(`  ${mark} ${item.label}`);
+    if (item.points < 2) console.log(`       \x1b[90m${item.detail}\x1b[0m`);
+  }
+}
+
 async function runScore(args: string[]): Promise<number> {
   const split = args.indexOf("--");
   const target = split === -1 ? [] : args.slice(split + 1);
@@ -227,10 +240,49 @@ async function runScore(args: string[]): Promise<number> {
   const min = minIndex === -1 ? 0 : Number(flags[minIndex + 1]);
   const prefixIndex = flags.indexOf("--prefix");
   const prefix = prefixIndex === -1 ? undefined : flags[prefixIndex + 1];
+  const urlIndex = flags.indexOf("--url");
+  const url = urlIndex === -1 ? undefined : flags[urlIndex + 1];
   const badPrefix = prefixIndex !== -1 && !/^[a-z][a-z0-9_-]{0,40}$/i.test(prefix ?? "");
-  if (target.length === 0 || !Number.isFinite(min) || min < 0 || min > 100 || badPrefix) {
+  let badUrl = false;
+  if (url !== undefined) {
+    try {
+      const parsed = new URL(url);
+      badUrl = parsed.protocol !== "http:" && parsed.protocol !== "https:";
+    } catch {
+      badUrl = true;
+    }
+  }
+  if ((url === undefined && target.length === 0) || (url !== undefined && target.length > 0) ||
+      !Number.isFinite(min) || min < 0 || min > 100 || badPrefix || badUrl) {
     console.error("  Usage: mcp-doctor score [--json] [--min <0-100>] [--prefix <service>] -- <command> [args...]");
+    console.error("         mcp-doctor score [--json] [--min <0-100>] [--prefix <service>] --url <https://.../mcp>");
     return 1;
+  }
+  if (url !== undefined) {
+    const remote = await scoreRemote(url, { prefix });
+    if (flags.includes("--json")) {
+      console.log(JSON.stringify(remote, null, 2));
+    } else {
+      const label = remote.server ? `${remote.server.name}@${remote.server.version}` : url;
+      if (remote.score) {
+        console.log(`  ${label} — ${remote.toolCount} tool(s) — schema score ${remote.score.points}/${remote.score.max} (${remote.score.percent}%)\n`);
+        for (const item of remote.score.criteria) {
+          const mark = item.points === 2 ? "\x1b[32m●●\x1b[0m" : item.points === 1 ? "\x1b[33m●○\x1b[0m" : "\x1b[31m○○\x1b[0m";
+          console.log(`  ${mark} ${item.label}`);
+          if (item.points < 2) {
+            const shown = item.failing.slice(0, 5).join(", ");
+            console.log(`       ${item.failing.length} tool(s): ${shown}${item.failing.length > 5 ? ", ..." : ""}`);
+            console.log(`       \x1b[90m${item.advice}\x1b[0m`);
+          }
+        }
+        console.log("\n  Also check by hand:");
+        for (const line of remote.score.manual) console.log(`  - ${line}`);
+      } else {
+        console.error(`  Could not score ${url}: ${remote.error ?? "no tool surface"}`);
+      }
+      printReadiness(remote.readiness);
+    }
+    return remote.error !== undefined || remote.toolCount === 0 || (remote.score?.percent ?? 0) < min ? 1 : 0;
   }
   let inspected;
   try {
