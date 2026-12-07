@@ -9,7 +9,7 @@
 //
 // The receipt is data, not authority: its recorded target path must equal the
 // config path this binary resolved before anything is written.
-import { existsSync, readFileSync, statSync } from "fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "fs";
 import { join } from "path";
 import { getClaudeConfigPath } from "../scanner/config-reader.js";
 import { ReconstructionRecord, readQuarantinedEntries, reconstructPreImage } from "./reconstruct.js";
@@ -36,6 +36,13 @@ export interface RollbackOutcome {
   preImageSha256: string;
   postImageSha256: string;
   liveSha256?: string | null;
+  /**
+   * Every server this restore puts back, read from the receipts that share this
+   * receipt's pre- and post-image. Receipts from one run share a reconstruction,
+   * so rolling back one receipt restores all of them (review finding 5, the
+   * messaging half): the output must name them.
+   */
+  restoredServers?: string[];
   /** Human-readable refusal reason; set exactly when status is "refused". */
   refusal?: string;
   /** True when --force let the rollback proceed over a drifted config. */
@@ -46,6 +53,7 @@ interface ReceiptShape {
   rung?: string;
   server?: string;
   configPath?: string;
+  salt?: string;
   preImageSha256?: string;
   postImageSha256?: string;
   reconstruction?: ReconstructionRecord;
@@ -78,6 +86,35 @@ function validReconstruction(value: unknown): value is ReconstructionRecord {
   );
 }
 
+/**
+ * Every server this receipt's pre-image puts back. Receipts written by one run
+ * share the same reconstruction, so rolling back one of them also restores its
+ * siblings; the caller must be told which (review finding 5).
+ */
+function serversRestoredWith(receiptDir: string, preImageSha256: string, postImageSha256: string): string[] {
+  const names = new Set<string>();
+  try {
+    for (const name of readdirSync(receiptDir)) {
+      if (!name.endsWith(".json")) continue;
+      try {
+        const sibling = JSON.parse(readFileSync(join(receiptDir, name), "utf8")) as ReceiptShape;
+        if (
+          sibling.preImageSha256 === preImageSha256 &&
+          sibling.postImageSha256 === postImageSha256 &&
+          typeof sibling.server === "string"
+        ) {
+          names.add(sibling.server);
+        }
+      } catch {
+        // A sibling that cannot be read is not evidence about this restore.
+      }
+    }
+  } catch {
+    // No receipt directory: the list stays empty and the output stays silent.
+  }
+  return [...names].sort();
+}
+
 export function rollbackHeal(id: string, force: boolean, configPathOverride?: string): RollbackOutcome {
   validateReceiptId(id);
   // §4.3: with --config the named file is the only target and nothing is
@@ -105,12 +142,17 @@ export function rollbackHeal(id: string, force: boolean, configPathOverride?: st
   if (!validReconstruction(receipt.reconstruction)) {
     throw new Error(`heal receipt ${id} carries no usable reconstruction record`);
   }
+  const salt = typeof receipt.salt === "string" && receipt.salt.length > 0 ? receipt.salt : undefined;
+  if (receipt.reconstruction.version >= 2 && !salt) {
+    throw new Error(`heal receipt ${id} is missing the salt its digests were made with`);
+  }
   const base = {
     id,
     receiptPath,
     configPath: receipt.configPath,
     preImageSha256: receipt.preImageSha256,
     postImageSha256: receipt.postImageSha256,
+    restoredServers: serversRestoredWith(healDirFor(configPath), receipt.preImageSha256, receipt.postImageSha256),
   };
 
   // §4.2: a planted receipt must not redirect a write.
@@ -134,7 +176,7 @@ export function rollbackHeal(id: string, force: boolean, configPathOverride?: st
     );
   }
 
-  const rebuilt = reconstructPreImage(liveText, receipt.reconstruction, readQuarantinedEntries(liveText));
+  const rebuilt = reconstructPreImage(liveText, receipt.reconstruction, readQuarantinedEntries(liveText), salt);
   if (!rebuilt.ok) {
     return refusing({ ...base, liveSha256, ...(drifted ? { discardedDrift: true } : {}) }, rebuilt.refusal);
   }
@@ -157,15 +199,23 @@ export function rollbackHeal(id: string, force: boolean, configPathOverride?: st
 
 export function formatRollback(outcome: RollbackOutcome): string {
   const lines = [bold("\n  HEAL — ROLLBACK"), ruler(), dim(`  Receipt: ${outcome.receiptPath}`), ""];
+  // Receipts from one run share a reconstruction, so a rollback restores every
+  // server that run quarantined. Saying so is the difference between a report
+  // and a surprise (review finding 5).
+  const restored = outcome.restoredServers ?? [];
+  const restoredLine =
+    restored.length > 0 ? [dim(`      servers restored: ${restored.join(", ")}`)] : [];
   if (outcome.status === "restored") {
     if (outcome.discardedDrift) {
       lines.push(`  ${yellow("!")} ${dim(`--force discarded intervening changes to ${outcome.configPath}`)}`);
     }
     lines.push(`  ${green("✓")} restored byte-exact pre-image of ${bold(outcome.configPath)}`);
     lines.push(`      ${dim(`sha256: ${outcome.preImageSha256}`)}`);
+    lines.push(...restoredLine);
   } else if (outcome.status === "already-restored") {
     lines.push(`  ${green("✓")} nothing to restore: ${dim("config already matches this receipt's pre-image")}`);
     lines.push(`      ${dim(`sha256: ${outcome.preImageSha256}`)}`);
+    lines.push(...restoredLine);
   } else {
     lines.push(`  ${red("✗ refused")}: ${dim(outcome.refusal ?? "policy refused")}`);
     if (outcome.discardedDrift) {

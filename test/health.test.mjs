@@ -144,11 +144,26 @@ test("malformed command arguments fail configuration checks without starting chi
     assert.ok(!existsSync(server.config.env.PROBE_TRACE));
   }
 });
-test("missing command is a failed probe with no raw exception text", limit, async () => {
+test("a missing command is a failed probe with no raw exception text", limit, async () => {
   const server = entry("success");
   server.config.command = "mcp-doctor-fixture-command-does-not-exist";
   const result = await checkServerHealth(server, 750);
-  assert.ok(["missing-command", "broken"].includes(result.status));
+  // Review finding 2: a bare name this audit's PATH cannot see is a fact about
+  // the audit, never evidence the server is gone. It has its own status and is
+  // not a death class; only a path that exists in no base is `missing-command`.
+  assert.equal(result.status, "command-not-on-path");
+  assert.ok(!existsSync(server.config.env.PROBE_TRACE));
+});
+
+test("a command naming a path that exists nowhere is missing-command", limit, async () => {
+  const server = entry("success");
+  const absent = process.platform === "win32"
+    ? "C:\\mcp-doctor-fixture-absent-binary\\missing.exe"
+    : "/mcp-doctor-fixture-absent-binary/missing";
+  server.config.command = absent;
+  const result = await checkServerHealth(server, 750);
+  assert.equal(result.status, "missing-command");
+  assert.ok(result.message.includes(absent), `the report names the path it tried: ${result.message}`);
   assert.ok(!existsSync(server.config.env.PROBE_TRACE));
 });
 test("tool check shares the SDK probe while keeping lint separate from health", limit, async () => {

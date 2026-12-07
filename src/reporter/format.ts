@@ -7,6 +7,7 @@ const ICONS: Record<HealthStatus, string> = {
   broken: "\x1b[31m✗\x1b[0m",
   timeout: "\x1b[33m⏱\x1b[0m",
   "missing-command": "\x1b[31m?\x1b[0m",
+  "command-not-on-path": "\x1b[33m!\x1b[0m",
   "missing-env": "\x1b[33m⚠\x1b[0m",
   unchecked: "\x1b[90m○\x1b[0m",
 };
@@ -60,6 +61,7 @@ export function formatHealthReport(results: HealthResult[]): string {
     broken: results.filter((r) => r.status === "broken"),
     "missing-env": results.filter((r) => r.status === "missing-env"),
     "missing-command": results.filter((r) => r.status === "missing-command"),
+    "command-not-on-path": results.filter((r) => r.status === "command-not-on-path"),
     timeout: results.filter((r) => r.status === "timeout"),
     unchecked: results.filter((r) => r.status === "unchecked"),
   };
@@ -77,8 +79,12 @@ export function formatHealthReport(results: HealthResult[]): string {
   lines.push("");
   const totalBroken = byStatus.broken.length + byStatus["missing-command"].length;
   const timeoutText = byStatus.timeout.length > 0 ? `  ${yellow(`${byStatus.timeout.length} timed out`)}` : "";
+  // Named separately so the two can never be read as the same finding: a
+  // command this audit's PATH could not see is not a dead server.
+  const offPath = byStatus["command-not-on-path"].length;
+  const offPathText = offPath > 0 ? `  ${yellow(`${offPath} command not on PATH`)}` : "";
   lines.push(
-    `  ${green(`${byStatus.healthy.length} healthy`)}  ${red(`${totalBroken} broken`)}${timeoutText}  ${yellow(`${byStatus["missing-env"].length} missing config`)}  ${dim(`${byStatus.unchecked.length} skipped`)}`
+    `  ${green(`${byStatus.healthy.length} healthy`)}  ${red(`${totalBroken} broken`)}${timeoutText}${offPathText}  ${yellow(`${byStatus["missing-env"].length} missing config`)}  ${dim(`${byStatus.unchecked.length} skipped`)}`
   );
 
   return lines.join("\n");

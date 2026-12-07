@@ -5,8 +5,8 @@
 // receives each dead entry with its raw value bytes embedded verbatim.
 //
 // Artifacts follow PRD-001 §4.1 without storing the pre-image: receipts under
-// .mcp-doctor/heal/ carry ids, both sha256s, a structural summary of what moved
-// and a hole-punched template of exactly what was removed — never a config
+// .mcp-doctor/heal/ carry ids, both sha256s, a salted structural summary of what
+// moved and a hole-punched template of exactly what was removed — never a config
 // value. Rollback rebuilds the pre-image from that template plus the live
 // quarantine block (§4.1 vs §5.3, review surface B). §4.2: receipts are
 // persisted first, atomically; the config is replaced last, also atomically, so
@@ -16,6 +16,7 @@
 // `audit` (review surface A): apply never re-probes, so it acts on exactly the
 // evidence `--plan` read.
 import { mkdirSync, statSync } from "fs";
+import { randomBytes } from "crypto";
 import { join } from "path";
 import {
   HealPlanItem,
@@ -39,13 +40,14 @@ import {
 } from "./types.js";
 import {
   HoleCandidate,
+  RECONSTRUCTION_VERSION,
+  ReconstructionInsertion,
   ReconstructionRecord,
   ReconstructionRemoval,
   mapOffset,
   planRemoval,
 } from "./reconstruct.js";
 import { summarizeEntry } from "./receipt-diff.js";
-import { configHashFor } from "./failure-store.js";
 import { planFromText, readClaudeConfigText } from "./plan.js";
 
 export interface ApplyResult {
@@ -72,8 +74,8 @@ interface RemovalSet {
 
 /** Removal edits for every run of adjacent dead siblings, one edit per run, so
  *  no two edits ever claim the same comma (review surface C). Each run carries
- *  its hole-punched template for rollback. */
-export function buildRemovals(text: string, items: HealPlanItem[]): RemovalSet {
+ *  its hole-punched template for rollback, with digests salted by `salt`. */
+export function buildRemovals(text: string, items: HealPlanItem[], salt: string): RemovalSet {
   const groups = coalesceMemberSpans(
     text,
     items.map((item) => ({ start: item.span.memberStart, end: item.span.valueEnd })),
@@ -88,7 +90,7 @@ export function buildRemovals(text: string, items: HealPlanItem[]): RemovalSet {
   const removals: ReconstructionRemoval[] = [];
   for (const group of groups) {
     const span = groupRemovalSpan(text, group);
-    const planned = planRemoval(text, span, holes);
+    const planned = planRemoval(text, span, holes, salt);
     edits.push(planned.edit);
     removals.push(planned.removal);
   }
@@ -164,7 +166,17 @@ export async function applyHeal(configPathOverride?: string): Promise<ApplyResul
     return { applied: 0, configPath, preImageSha256: sha256Hex(text), postImageSha256: sha256Hex(text), receiptIds: [], plan };
   }
 
-  const removals = buildRemovals(text, plan.items);
+  // One salt per receipt (review finding 3): a value digest must not be
+  // comparable across receipts, and receipts from one run are separate files.
+  const receipts = plan.items.map((item) => ({
+    item,
+    id: receiptIdFor(text, item.source.name, item.rung),
+    salt: randomBytes(32).toString("hex"),
+  }));
+
+  // Offsets, templates and lengths do not depend on the salt; only the hole
+  // digests do, so the splice geometry is built once from the first salt.
+  const removals = buildRemovals(text, plan.items, receipts[0].salt);
   const insertion = buildQuarantineInsertions(text, plan.items);
   const newText = spliceAll(text, [...removals.edits, insertion.edit]);
   validatePostImage(newText, plan.items);
@@ -175,13 +187,9 @@ export async function applyHeal(configPathOverride?: string): Promise<ApplyResul
     const edit = removals.edits[i];
     return edit.end - edit.start;
   });
-  const reconstruction: ReconstructionRecord = {
-    version: 1,
-    removals: removals.removals,
-    insertion: {
-      postStart: mapOffset(insertion.preStart, removals.removals, removalFilled),
-      length: insertion.edit.replacement.length,
-    },
+  const insertionRecord: ReconstructionInsertion = {
+    postStart: mapOffset(insertion.preStart, removals.removals, removalFilled),
+    length: insertion.edit.replacement.length,
   };
 
   const receiptDir = healDirFor(configPath);
@@ -191,19 +199,24 @@ export async function applyHeal(configPathOverride?: string): Promise<ApplyResul
   // change that did land.
   mkdirSync(receiptDir, { recursive: true });
   const receiptIds: string[] = [];
-  for (const item of plan.items) {
-    const id = receiptIdFor(text, item.source.name, item.rung);
+  for (const { item, id, salt } of receipts) {
     const rawValue = text.slice(item.span.valueStart, item.span.valueEnd);
-    // Structural summary only: the server name, its key names, and one sha256
-    // per value. A credential in args, url, headers or a nested object cannot
-    // reach the receipt because no value reaches it (review finding 1).
-    const summary = summarizeEntry(item.source.name, rawValue, item.parsed);
+    // Structural summary only: the server name, its key names, and one salted
+    // digest per value. A credential in args, url, headers or a nested object
+    // cannot reach the receipt because no value reaches it (review finding 1).
+    const summary = summarizeEntry(item.source.name, rawValue, item.parsed, salt);
+    const reconstruction: ReconstructionRecord = {
+      version: RECONSTRUCTION_VERSION,
+      removals: buildRemovals(text, plan.items, salt).removals,
+      insertion: insertionRecord,
+    };
     const receipt: HealReceipt = {
       id,
       rung: item.rung,
       server: item.source.name,
       configPath,
-      configHash: configHashFor(rawValue),
+      salt,
+      configHash: summary.sha256,
       preImageSha256,
       postImageSha256,
       diff: {

@@ -1,5 +1,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { statSync } from "node:fs";
+import { delimiter, isAbsolute, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { VERSION } from "../version.js";
 
@@ -71,6 +73,82 @@ export class StdioProbeError extends Error {
   }
 }
 
+// ---- command resolution: a fact about the server, or about this machine? ----
+//
+// ENOENT from a spawn describes the *auditing process's* environment, not the
+// server. A project-scoped entry that says `./bin/node` is healthy from its own
+// project directory and reads as absent from anywhere else; a bare `node` is
+// healthy in a normal shell and absent from a GUI launch whose PATH lacks it.
+// So the classification happens before the spawn, against the bases the server
+// could legitimately launch from:
+//
+//   * The command names a path (absolute, or containing a separator). It is
+//     dead only when that path exists in NONE of the candidate bases. This is a
+//     fact about the server, so it may count as death (review finding 2).
+//   * The command is a bare name. It is looked up in the audit's own PATH. Not
+//     finding it is a fact about the audit, never about the server, so it has
+//     its own status and is never counted as death.
+export type CommandResolution =
+  /** Names a path that exists under no candidate base: the server is gone. */
+  | { kind: "path-missing"; tried: string[] }
+  /** A bare name that is not on this audit's PATH: inconclusive, not death. */
+  | { kind: "not-on-path"; pathCount: number }
+  /** Found; `cwd` is the base a relative command must be launched from. */
+  | { kind: "resolved"; cwd?: string };
+
+/** A command naming a filesystem path rather than a bare executable name. */
+export function isPathLike(command: string): boolean {
+  return isAbsolute(command) || command.includes("/") || command.includes("\\");
+}
+
+function fileAt(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Exact path, or — on Windows — the same path with any PATHEXT suffix. */
+function executableAt(path: string, env: NodeJS.ProcessEnv): string | undefined {
+  if (fileAt(path)) return path;
+  if (process.platform !== "win32") return undefined;
+  for (const ext of (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";")) {
+    if (ext && fileAt(path + ext.toLowerCase())) return path + ext.toLowerCase();
+  }
+  return undefined;
+}
+
+/**
+ * Decide whether a stdio command is worth spawning, and from where.
+ * `bases` are the directories the entry could legitimately be launched from,
+ * most specific first (the project directory for a project entry).
+ */
+export function classifyCommand(
+  command: string,
+  bases: string[],
+  env: NodeJS.ProcessEnv = process.env,
+): CommandResolution {
+  if (isPathLike(command)) {
+    const candidates = isAbsolute(command)
+      ? [{ base: undefined as string | undefined, path: command }]
+      : bases.map((base) => ({ base, path: resolve(base, command) }));
+    for (const candidate of candidates) {
+      if (executableAt(candidate.path, env)) {
+        // A relative command only means anything from the directory it is
+        // relative to, so the probe launches it there, as Claude Code would.
+        return candidate.base === undefined ? { kind: "resolved" } : { kind: "resolved", cwd: candidate.base };
+      }
+    }
+    return { kind: "path-missing", tried: candidates.map((candidate) => candidate.path) };
+  }
+  const dirs = (env.PATH ?? env.Path ?? "").split(delimiter).filter((dir) => dir.length > 0);
+  for (const dir of dirs) {
+    if (executableAt(resolve(dir, command), env)) return { kind: "resolved" };
+  }
+  return { kind: "not-on-path", pathCount: dirs.length };
+}
+
 // Observe only public SDK lifecycle methods. SDK close owns the actual ChildProcess
 // and escalates using that handle; a recycled PID must never become a kill target.
 class ProbeTransport extends StdioClientTransport {
@@ -98,6 +176,8 @@ const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 export interface StdioProbeOptions {
   timeoutMs?: number;
   env?: Record<string, string>;
+  /** Base directory for a relative command; the project directory when scoped. */
+  cwd?: string;
 }
 
 /** One deadline for initialization and the caller's RPCs; SDK-owned close plus exit verification. */
@@ -111,7 +191,14 @@ export async function probeStdioServer<T>(
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647) throw new StdioProbeError("connection", "Probe timeout must be a positive timer-safe integer");
   const env = options.env ?? {};
   const client = new Client({ name: "mcp-doctor", version: VERSION });
-  const transport = new ProbeTransport({ command, args, env, stderr: "pipe", maxBufferSize: 1024 * 1024 });
+  const transport = new ProbeTransport({
+    command,
+    args,
+    env,
+    stderr: "pipe",
+    maxBufferSize: 1024 * 1024,
+    ...(options.cwd ? { cwd: options.cwd } : {}),
+  });
   const decoder = new StringDecoder("utf8");
   let pending = "", stderr = "", dropping = false;
   const retain = (line: string) => {

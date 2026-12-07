@@ -18,16 +18,22 @@ import {
   findMember,
   parseObjectAt,
   parseRootObject,
+  saltedDigest,
   scanValueEnd,
   sha256Hex,
   skipWs,
 } from "./types.js";
 export const HOLE = "\u0000";
-export const RECONSTRUCTION_VERSION = 1;
+/**
+ * 2: hole digests are salted with the receipt's salt (review finding 3).
+ * 1: legacy receipts, whose hole digests are a bare sha256 of the removed bytes;
+ *    still verified that way so an older receipt can still roll back.
+ */
+export const RECONSTRUCTION_VERSION = 2;
 
 export interface ReconstructionHole {
   name: string;
-  /** sha256 of the removed value bytes, hex. */
+  /** Salted digest of the removed value bytes, hex. */
   sha256: string;
 }
 
@@ -67,8 +73,15 @@ export interface HoleCandidate {
 /**
  * Build one removal edit and its template for a group of adjacent dead members.
  * The group is a contiguous byte range, so every hole lands inside it.
+ * `salt` is the receipt's salt; the digests it produces are only verifiable with
+ * the same salt, which the receipt carries.
  */
-export function planRemoval(text: string, group: { start: number; end: number }, holes: HoleCandidate[]): RemovalPlan {
+export function planRemoval(
+  text: string,
+  group: { start: number; end: number },
+  holes: HoleCandidate[],
+  salt: string,
+): RemovalPlan {
   const inside = holes
     .filter((hole) => hole.valueStart >= group.start && hole.valueEnd <= group.end)
     .sort((a, b) => a.valueStart - b.valueStart);
@@ -86,7 +99,10 @@ export function planRemoval(text: string, group: { start: number; end: number },
     removal: {
       preStart: group.start,
       template,
-      holes: inside.map((hole) => ({ name: hole.name, sha256: sha256Hex(text.slice(hole.valueStart, hole.valueEnd)) })),
+      holes: inside.map((hole) => ({
+        name: hole.name,
+        sha256: saltedDigest(salt, hole.name, text.slice(hole.valueStart, hole.valueEnd)),
+      })),
     },
   };
 }
@@ -162,14 +178,23 @@ function filled(removal: ReconstructionRemoval, values: string[]): string {
  * @param liveText      current config bytes (the post-image, or drifted)
  * @param record        receipt reconstruction metadata
  * @param quarantined   entries read from the live config's quarantined[], in file order
+ * @param salt          the receipt's salt; required by version 2 and later
  */
 export function reconstructPreImage(
   liveText: string,
   record: ReconstructionRecord,
   quarantined: QuarantinedEntry[],
+  salt?: string,
 ): ReconstructOutcome {
   const used = new Set<number>();
   const values: string[][] = [];
+  const salted = record.version >= 2;
+
+  if (salted && !salt) {
+    return { ok: false, refusal: `reconstruction version ${record.version} needs the receipt's salt; refusing a restore it cannot verify` };
+  }
+  const digestOf = (hole: ReconstructionHole, rawValue: string) =>
+    salted ? saltedDigest(salt!, hole.name, rawValue) : sha256Hex(rawValue);
 
   for (const removal of record.removals) {
     const row: string[] = [];
@@ -179,7 +204,7 @@ export function reconstructPreImage(
         return { ok: false, refusal: `quarantined[] no longer holds ${JSON.stringify(hole.name)}; the pre-image cannot be reconstructed` };
       }
       const entry = quarantined[index];
-      if (sha256Hex(entry.rawValue) !== hole.sha256) {
+      if (digestOf(hole, entry.rawValue) !== hole.sha256) {
         return { ok: false, refusal: `quarantined[] entry ${JSON.stringify(hole.name)} no longer matches the recorded bytes; refusing a partial restore` };
       }
       used.add(index);

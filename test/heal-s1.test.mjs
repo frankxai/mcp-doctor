@@ -160,7 +160,9 @@ test("heal --apply changes exactly one entry, writes one receipt, leaves the res
   assert.ok(removed.values.every((v) => /^[a-f0-9]{64}$/.test(v.sha256)), "every value is a sha256 reference");
   assert.ok(!JSON.stringify(receipt).includes(DEAD_COMMAND), "no config value reaches the receipt");
   assert.ok(!JSON.stringify(receipt).includes(deadText), "no raw entry text reaches the receipt");
-  assert.equal(receipt.reconstruction?.version, 1, "receipt carries the reconstruction record");
+  // Review finding 3: version 2 hole digests are salted with the receipt's salt.
+  assert.equal(receipt.reconstruction?.version, 2, "receipt carries the reconstruction record");
+  assert.equal(typeof receipt.salt, "string", "the salt its digests were made with travels with them");
   assert.equal(receipt.reconstruction.removals.length, 1);
   assert.equal(receipt.reconstruction.removals[0].holes[0].name, "dead");
   assert.ok(!existsSync(path.join(home, ".mcp-doctor", "pre-images")), "no pre-image store is written at all");

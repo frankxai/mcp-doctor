@@ -147,7 +147,7 @@ export function createDoctorServer(): McpServer {
           healthy: z.number(),
           broken: z.number(),
           missingEnv: z.number(),
-          unchecked: z.number().describe("Servers whose runtime is untested, including valid quick-mode configurations and remote transports."),
+          unchecked: z.number().describe("Servers whose runtime is untested, including valid quick-mode configurations, remote transports, and commands this audit's own PATH could not see."),
           healthScore: z.number().nullable().describe("Percentage of attempted stdio probes that verified initialization and ping; null for quick mode or no runtime probes."),
         }),
         servers: z.array(
@@ -174,7 +174,9 @@ export function createDoctorServer(): McpServer {
       const duplicates = findDuplicates(servers);
       const tiers = analyzeTiers(servers, health);
       const healthy = health.filter((r) => r.status === "healthy").length;
-      const unchecked = health.filter((r) => r.status === "unchecked").length;
+      // A command this audit's PATH could not see has an untested runtime, the
+      // same accounting as quick mode: it is not counted as broken (finding 2).
+      const unchecked = health.filter((r) => r.status === "unchecked" || r.status === "command-not-on-path").length;
       const verified = quick ? 0 : health.filter((r) => r.responseTimeMs !== undefined).length;
       
       // Configuration findings and tier advice are reported separately from protocol success.

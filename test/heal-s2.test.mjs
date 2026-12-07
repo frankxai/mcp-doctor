@@ -32,7 +32,12 @@ const root = path.resolve(here, "..");
 const cli = path.join(root, "dist", "cli.js");
 const fixture = path.join(here, "fixtures", "health-probe.mjs");
 
-const DEAD_COMMAND = "mcp-doctor-h1-fixture-missing-binary";
+// An absolute path that names no file: the only shape that is a fact about the
+// server. A bare name would be a fact about this audit's PATH and must never
+// count as death (review finding 2), so it cannot stand in for a dead server.
+const DEAD_COMMAND = process.platform === "win32"
+  ? "C:\\mcp-doctor-h1-fixture-missing-binary\\missing.exe"
+  : "/mcp-doctor-h1-fixture-missing-binary/missing-binary";
 const SECRET = "sk-0000000000000000000000s2secret";
 const healthyConfig = { type: "stdio", command: process.execPath, args: [fixture, "success"] };
 const deadConfig = { type: "stdio", command: DEAD_COMMAND };
@@ -275,7 +280,7 @@ test("B: a credential in args reaches no artifact; the receipt stays structural 
   // entry and leaked this value verbatim.
   const credential = "pgpasswordZx9SecretValue";
   const connection = `postgres://admin:${credential}@db.internal:5432/prod`;
-  const entry = { type: "stdio", command: "definitely-not-a-real-binary-xyz", args: ["--connection-string", connection] };
+  const entry = { type: "stdio", command: DEAD_COMMAND, args: ["--connection-string", connection] };
   const doc = `{"mcpServers":{"DEAD_DB":${JSON.stringify(entry)}}}`;
   const home = makeHome(doc);
   for (let i = 0; i < 3; i++) assert.equal(audit(home).status, 0, "the absent binary is a counted failure");
@@ -304,7 +309,15 @@ test("B: a credential in args reaches no artifact; the receipt stays structural 
   assert.ok(argRef, "the argument value is represented");
   assert.equal(argRef.type, "string");
   assert.match(argRef.sha256, /^[a-f0-9]{64}$/, "as a hash reference, not a value");
-  assert.equal(argRef.sha256, sha256(JSON.stringify(connection)), "the hash identifies the exact value");
+  // Review finding 3: the digest is salted with the receipt's own salt, so it
+  // still identifies the exact value and is not a plain wordlist lookup.
+  assert.equal(typeof receipt.salt, "string");
+  assert.equal(
+    argRef.sha256,
+    sha256(`${receipt.salt}\u0000args[1]\u0000${JSON.stringify(connection)}`),
+    "the digest identifies the exact value under this receipt's salt",
+  );
+  assert.notEqual(argRef.sha256, sha256(JSON.stringify(connection)), "and is not an unsalted sha256 of the value");
 });
 
 test("B: a receipt cannot redirect a rollback to a path the user did not name", limit, () => {

@@ -59,13 +59,24 @@ export interface HealReceipt {
   rung: RepairRung;
   server: string;
   configPath: string;
-  /** sha256 of this server's own registration bytes; the history store's key. */
+  /**
+   * Salt for every digest in this receipt (32 random bytes, hex). Unique per
+   * receipt, so no value hash is comparable across receipts and no wordlist can
+   * be replayed against one (review finding 3).
+   */
+  salt: string;
+  /**
+   * sha256 of this server's own registration bytes under this receipt's salt.
+   * Not the history store's key: the store keeps its own unsalted identity hash,
+   * and a receipt is the artifact that travels, so its digest is salted.
+   */
   configHash: string;
   preImageSha256: string;
   postImageSha256: string;
   /**
-   * Structural summaries only: the server name, its key names, and a sha256
-   * per value. No config value is ever stored in a receipt (review finding 1).
+   * Structural summaries only: the server name, its key names, and a salted
+   * digest per value. No config value is ever stored in a receipt (review
+   * findings 1 and 3).
    */
   diff: {
     removedEntries: ReceiptEntrySummary[];
@@ -89,6 +100,17 @@ export function ruler(): string {
 // ---- hashing ----
 export function sha256Hex(data: string | Buffer): string {
   return createHash("sha256").update(data).digest("hex");
+}
+
+/**
+ * A salted, position-bound reference to one value inside a receipt (review
+ * finding 3). The salt is unique per receipt and stored in it, so a receipt is
+ * still self-verifiable while `sha256("hunter2")` is not an oracle: without the
+ * salt a wordlist cannot be replayed, and the same value at the same position in
+ * another receipt hashes differently.
+ */
+export function saltedDigest(salt: string, position: string, serialized: string): string {
+  return sha256Hex(`${salt}\u0000${position}\u0000${serialized}`);
 }
 
 /** Receipts and artifacts live next to the config they heal. */
@@ -327,17 +349,28 @@ function existingMode(path: string): number | undefined {
 /**
  * Temp file plus rename so a partially written artifact can never be read.
  *
- * The temporary file is created with its final mode (and chmoded before the
- * rename, since the create mode is umask-masked), so there is no window in
- * which a world-readable config exists. A symlinked target is written through,
- * keeping the link intact.
+ * The temporary file is created *exclusively* (`wx`) with its final mode and
+ * chmoded before the rename, since the create mode is umask-masked. Without the
+ * exclusive flag a stale temp file left by an earlier crash with the same pid
+ * was opened and rewritten while keeping its own (possibly world-readable) mode,
+ * and that window is the same exposure class as finding 4. If such a stale file
+ * exists it is removed and the create retried, so the bytes always land in a
+ * file this call made. A symlinked target is written through, keeping the link.
  */
 export function writeArtifact(path: string, data: string, mode?: number): void {
   const target = artifactTarget(path);
   const effective = mode ?? existingMode(target) ?? 0o600;
   const tmp = `${target}.tmp-${process.pid}`;
-  writeFileSync(tmp, data, { encoding: "utf8", mode: effective });
+  const create = () => writeFileSync(tmp, data, { encoding: "utf8", mode: effective, flag: "wx" });
   try {
+    try {
+      create();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      // Ours by name, and a temp from a crashed run with this pid is debris.
+      unlinkSync(tmp);
+      create();
+    }
     chmodSync(tmp, effective);
     renameSync(tmp, target);
   } catch (error) {

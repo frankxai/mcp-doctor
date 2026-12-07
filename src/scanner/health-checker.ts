@@ -1,8 +1,38 @@
 import { McpServerConfig, McpServerEntry } from "./config-reader.js";
-import { probeStdioServer, StdioProbeError } from "../checker/check-server.js";
+import { classifyCommand, isPathLike, probeStdioServer, StdioProbeError } from "../checker/check-server.js";
+import { homedir } from "os";
+import { dirname } from "path";
 export { redactSecrets, redactArgSecrets } from "../checker/check-server.js";
 
-export type HealthStatus = "healthy" | "broken" | "timeout" | "missing-command" | "missing-env" | "unchecked";
+/**
+ * `command-not-on-path` is deliberately not a failure class: a bare command the
+ * audit's own PATH cannot see says nothing about the server (review finding 2).
+ */
+export type HealthStatus =
+  | "healthy"
+  | "broken"
+  | "timeout"
+  | "missing-command"
+  | "command-not-on-path"
+  | "missing-env"
+  | "unchecked";
+
+/**
+ * The directories this entry could legitimately be launched from, most specific
+ * first. A project-scoped registration is launched inside its project, so a
+ * relative command resolves there before anywhere else; user-scoped entries are
+ * launched from whichever project a session is in, so the home directory and the
+ * audit's own directory are both legitimate.
+ */
+export function launchBasesFor(server: McpServerEntry): string[] {
+  const bases =
+    server.scope === "project-local" && server.projectPath
+      ? [server.projectPath, homedir()]
+      : server.scope === "mcp-json" && server.projectPath
+        ? [dirname(server.projectPath), homedir()]
+        : [homedir(), process.cwd()];
+  return [...new Set(bases.filter((base) => base && base.length > 0))];
+}
 
 /**
  * A registration that cannot be probed, and why. `misconfigured` is a
@@ -77,14 +107,43 @@ export async function checkServerHealth(server: McpServerEntry, timeoutMs = 1000
   const invalid = configured(server);
   if (invalid) return invalid;
   const start = Date.now();
+  const command = server.config.command!;
+  const bases = launchBasesFor(server);
+
+  // Classify before spawning: `missing-command` must mean the server is gone,
+  // not that this process could not see it (review finding 2).
+  const resolution = classifyCommand(command, bases);
+  if (resolution.kind === "path-missing") {
+    return {
+      server,
+      status: "missing-command",
+      message: `Server command does not exist; tried ${resolution.tried.join(", ")}`,
+      responseTimeMs: Date.now() - start,
+    };
+  }
+  if (resolution.kind === "not-on-path") {
+    return {
+      server,
+      status: "command-not-on-path",
+      message: `Server command is not on this audit's PATH (${resolution.pathCount} directories); the server may be healthy in its own shell`,
+      responseTimeMs: Date.now() - start,
+    };
+  }
+
   try {
-    const elapsed = await probeStdioServer(server.config.command!, server.config.args ?? [], async (client) => {
+    const elapsed = await probeStdioServer(command, server.config.args ?? [], async (client) => {
       await client.ping();
       return Date.now() - start;
-    }, { timeoutMs, env: server.config.env });
+    }, { timeoutMs, env: server.config.env, ...(resolution.cwd ? { cwd: resolution.cwd } : {}) });
     return { server, status: "healthy", message: "MCP handshake verified", responseTimeMs: elapsed };
   } catch (error) {
-    const status = error instanceof StdioProbeError && error.kind === "timeout" ? "timeout" : error instanceof StdioProbeError && error.kind === "missing-command" ? "missing-command" : "broken";
+    // A spawn that still reports ENOENT after the pre-flight only means death
+    // when the command named a path; a bare name it cannot see is inconclusive.
+    const status = error instanceof StdioProbeError && error.kind === "timeout"
+      ? "timeout"
+      : error instanceof StdioProbeError && error.kind === "missing-command"
+        ? isPathLike(command) ? "missing-command" : "command-not-on-path"
+        : "broken";
     const message = error instanceof StdioProbeError ? error.message : "MCP probe failed";
     return { server, status, message, responseTimeMs: Date.now() - start, ...(error instanceof StdioProbeError && error.detail ? { detail: error.detail } : {}) };
   }
