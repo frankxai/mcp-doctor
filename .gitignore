@@ -18,3 +18,6 @@ link-checker-report.txt
 
 # mcp-doctor heal receipts are byte-exact pre-images of a config; never commit them
 .mcp-doctor/
+
+# Local per-task worktrees live here and are never repo content.
+.worktrees/
